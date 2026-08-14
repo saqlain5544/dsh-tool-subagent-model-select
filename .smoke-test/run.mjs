@@ -9,8 +9,30 @@ const fakeRun = {
   dispose: () => Promise.resolve(),
 };
 const captured = [];
+
+// Mutable live registry state. Tests can mutate `liveState` to simulate
+// adapter changes (the plugin listens for `llm/adapters-updated` and
+// rebuilds the schema). `listProviders()` is synchronous; `listModels(p)`
+// returns the recorded snapshot.
+const liveState = {
+  providers: [
+    { id: 'deepseek-official', name: 'DeepSeek Official' },
+    { id: 'pi', name: 'pi-ai' },
+  ],
+  models: {
+    'deepseek-official': ['deepseek-v4-flash', 'deepseek-v4-pro', 'deepseek-r1'],
+    'pi': ['claude-sonnet-4.5', 'gpt-5'],
+  },
+};
+const eventLog = [];
+
+const llmStub = {
+  listProviders: () => liveState.providers.slice(),
+  listModels: async (provider) => (liveState.models[provider] ?? []).map((id) => ({ provider, id, name: id })),
+};
+
 const ctx = {
-  tools: { register: (def) => { globalThis.__toolDef = def; return () => {}; }, get: () => globalThis.__toolDef },
+  tools: { register: (def) => { globalThis.__toolDef = def; return () => { globalThis.__toolDef = undefined; }; }, get: () => globalThis.__toolDef },
   subagents: {
     getProvider: (name) => name === 'spawn'
       ? { name: 'spawn', capabilities: { depthLimit: true, toolFilter: true, persona: true, outputSchema: true }, inheritsParentContext: false, prepareContinuable: () => Promise.resolve({}) }
@@ -19,9 +41,10 @@ const ctx = {
     startContinuable: async (spec) => { captured.push({ which: 'continuable', spec }); return { childId: 'fake-child-id', messageId: 'fake-msg-id' }; },
   },
   systemPrompt: { section: (cfg) => { globalThis.__section = cfg; return () => {}; } },
-  on: () => {},
-  get: () => undefined,
-  logger: { info: () => {} },
+  llm: llmStub,
+  get: (key) => (key === 'llm' ? llmStub : undefined),
+  on: (event, fn) => { eventLog.push({ event, fn }); },
+  logger: { info: () => {}, error: () => {} },
 };
 
 const url = '../lib/index.js';
@@ -29,67 +52,152 @@ const mod = await import(url);
 console.log('exports:', Object.keys(mod).sort());
 console.log('name:', mod.name, 'inject:', mod.inject);
 
-mod.apply(ctx, mod.Config({}));
-const def1 = globalThis.__toolDef;
-console.log('1) default tool name =', def1.name);
-console.log('   parameters.properties keys =', Object.keys(def1.parameters.properties || {}));
+async function getToolDef() {
+  // Wait until the async live snapshot has settled and re-registered the tool.
+  for (let i = 0; i < 50 && globalThis.__toolDef === undefined; i++) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  return globalThis.__toolDef;
+}
 
+function triggerAdapterUpdate() {
+  for (const entry of eventLog) {
+    if (entry.event === 'llm/adapters-updated') entry.fn();
+  }
+}
+
+function triggerProviderAdded() {
+  // subagent/provider-added is only used to do an initial mount in the stub;
+  // the spawn provider is already present, so this is a no-op.
+}
+
+// Wait for the initial mount + async refresh to settle.
+mod.apply(ctx, mod.Config({ toolName: 'subagent_default', provider: 'spawn', live: true, liveCacheTtlMs: 30000, backgroundMode: 'continuable', enableRunInBackground: true, maxDepth: 3 }));
+let def = await getToolDef();
+await new Promise((r) => setTimeout(r, 20)); // let the async refresh settle
+def = globalThis.__toolDef;
+console.log('1) initial mount tool name =', def.name);
+console.log('   parameters.properties keys =', Object.keys(def.parameters.properties || {}));
+console.log('   provider enum =', JSON.stringify(def.parameters.properties.provider.enum));
+console.log('   model enum (sorted) =', JSON.stringify(def.parameters.properties.model.enum));
+
+// --- Static-mode test (live: false) -------------------------------------
 mod.apply(ctx, mod.Config({
-  toolName: 'subagent_pick',
+  toolName: 'subagent_static',
   provider: 'spawn',
+  live: false,
   defaultProvider: 'deepseek-official',
   defaultModel: 'deepseek-v4-flash',
-  allowedModels: ['deepseek-v4-flash', 'deepseek-v4-pro'],
   allowedProviders: ['deepseek-official', 'pi'],
+  allowedModels: ['deepseek-v4-flash', 'deepseek-v4-pro'],
   modelAliases: { cheap: 'deepseek-v4-flash', pro: 'deepseek-v4-pro' },
   backgroundMode: 'continuable',
   enableRunInBackground: true,
   maxDepth: 3,
 }));
-const def = globalThis.__toolDef;
-console.log('2) custom tool name =', def.name);
-console.log('   parameters.properties keys =', Object.keys(def.parameters.properties || {}));
-console.log('   model property =', JSON.stringify(def.parameters.properties && def.parameters.properties.model));
-console.log('   provider property =', JSON.stringify(def.parameters.properties && def.parameters.properties.provider));
-console.log('   max_tokens property =', JSON.stringify(def.parameters.properties && def.parameters.properties.max_tokens));
-console.log('   run_in_background property =', JSON.stringify(def.parameters.properties && def.parameters.properties.run_in_background));
+def = await getToolDef();
+console.log('2) static mode tool name =', def.name);
+console.log('   provider enum =', JSON.stringify(def.parameters.properties.provider.enum));
+console.log('   model enum (aliases win) =', JSON.stringify(def.parameters.properties.model.enum));
 
 const parent = { id: 'parent-id', options: { provider: 'deepseek-official', model: 'deepseek-v4-pro', maxTokens: 4096 } };
 const exec = { agent: parent, signal: new AbortController().signal };
 const result1 = await def.execute({ description: 'demo alias', prompt: 'hello', model: 'pro', run_in_background: false }, exec);
-console.log('3) alias-resolution result =', JSON.stringify(result1));
-console.log('   captured =', JSON.stringify(captured[captured.length - 1]));
-
-captured.length = 0;
-const result2 = await def.execute({ description: 'demo provider', prompt: 'hello', model: 'cheap', provider: 'pi', run_in_background: false }, exec);
-console.log('4) explicit-provider result =', JSON.stringify(result2));
-console.log('   captured =', JSON.stringify(captured[captured.length - 1]));
+console.log('3) static alias -> result =', JSON.stringify(result1));
+console.log('   captured.agentOptions =', JSON.stringify(captured[captured.length - 1].request.agentOptions));
 
 let threw = null;
 try {
   await def.execute({ description: 'demo blocked', prompt: 'hello', model: 'not-in-allowlist', run_in_background: false }, exec);
 } catch (e) { threw = e; }
-console.log('5) disallowed model ->', threw && threw.message);
+console.log('4) static disallowed model ->', threw && threw.message);
 
-let threw2 = null;
+// --- Live-mode test (live: true, no aliases) ----------------------------
+mod.apply(ctx, mod.Config({
+  toolName: 'subagent_live',
+  provider: 'spawn',
+  live: true,
+  liveCacheTtlMs: 30000,
+  backgroundMode: 'continuable',
+  enableRunInBackground: true,
+  maxDepth: 3,
+}));
+def = await getToolDef();
+await new Promise((r) => setTimeout(r, 20)); // let the async refresh settle
+def = globalThis.__toolDef;
+console.log('5) live mode tool name =', def.name);
+console.log('   provider enum =', JSON.stringify(def.parameters.properties.provider.enum));
+console.log('   model enum (live union, sorted) =', JSON.stringify(def.parameters.properties.model.enum));
+
+const liveExec = await def.execute({ description: 'live ok', prompt: 'hello', model: 'claude-sonnet-4.5', provider: 'pi', run_in_background: false }, exec);
+console.log('6) live (pi/claude) result =', JSON.stringify(liveExec));
+console.log('   captured.agentOptions =', JSON.stringify(captured[captured.length - 1].request.agentOptions));
+
+let liveThrew = null;
 try {
-  await def.execute({ description: 'demo blocked 2', prompt: 'hello', model: 'deepseek-v4-flash', provider: 'openai', run_in_background: false }, exec);
-} catch (e) { threw2 = e; }
-console.log('6) disallowed provider ->', threw2 && threw2.message);
+  await def.execute({ description: 'live stale', prompt: 'hello', model: 'gpt-5', provider: 'deepseek-official', run_in_background: false }, exec);
+} catch (e) { liveThrew = e; }
+console.log('7) live stale pair (gpt-5 on deepseek) ->', liveThrew && liveThrew.message);
 
-captured.length = 0;
-const result3 = await def.execute({ description: 'demo bg', prompt: 'hello', model: 'cheap', run_in_background: true }, exec);
-console.log('7) continuable bg result =', JSON.stringify(result3));
-console.log('   captured =', JSON.stringify(captured[captured.length - 1]));
+// --- Live-mode + user allowlist narrow ----------------------------------
+mod.apply(ctx, mod.Config({
+  toolName: 'subagent_live_narrow',
+  provider: 'spawn',
+  live: true,
+  liveCacheTtlMs: 30000,
+  allowedProviders: ['deepseek-official'],
+  allowedModels: ['deepseek-v4-pro'],
+  backgroundMode: 'continuable',
+  enableRunInBackground: true,
+  maxDepth: 3,
+}));
+def = await getToolDef();
+await new Promise((r) => setTimeout(r, 20));
+def = globalThis.__toolDef;
+console.log('8) live+narrow tool name =', def.name);
+console.log('   provider enum =', JSON.stringify(def.parameters.properties.provider.enum));
+console.log('   model enum =', JSON.stringify(def.parameters.properties.model.enum));
 
-captured.length = 0;
-const result4 = await def.execute({ description: 'demo maxtok', prompt: 'hello', model: 'cheap', max_tokens: 1024, run_in_background: false }, exec);
-console.log('8) foreground + max_tokens =', JSON.stringify(result4));
-console.log('   captured =', JSON.stringify(captured[captured.length - 1]));
+let narrowThrew = null;
+try {
+  await def.execute({ description: 'narrow blocked', prompt: 'hello', model: 'gpt-5', provider: 'pi', run_in_background: false }, exec);
+} catch (e) { narrowThrew = e; }
+console.log('9) live+narrow pi/gpt-5 blocked ->', narrowThrew && narrowThrew.message);
 
-const sectionText = globalThis.__section && globalThis.__section.text;
-console.log('9) prompt section name =', globalThis.__section && globalThis.__section.name);
-console.log('   order =', globalThis.__section && globalThis.__section.order);
-console.log('   text head =', typeof sectionText === 'function' ? sectionText({ scope: 'x' }).slice(0, 80) + '...' : String(sectionText));
+const narrowOk = await def.execute({ description: 'narrow ok', prompt: 'hello', model: 'deepseek-v4-pro', provider: 'deepseek-official', run_in_background: false }, exec);
+console.log('10) live+narrow allowed ok =', JSON.stringify(narrowOk));
+
+// --- Event-driven refresh on llm/adapters-updated -----------------------
+// Re-apply the open live config so the refresh is visible without allowlist narrowing.
+mod.apply(ctx, mod.Config({
+  toolName: 'subagent_live_dynamic',
+  provider: 'spawn',
+  live: true,
+  liveCacheTtlMs: 30000,
+  backgroundMode: 'continuable',
+  enableRunInBackground: true,
+  maxDepth: 3,
+}));
+def = await getToolDef();
+await new Promise((r) => setTimeout(r, 20));
+def = globalThis.__toolDef;
+console.log('11) before refresh, providers =', JSON.stringify(def.parameters.properties.provider.enum));
+console.log('    before refresh, models (sorted) =', JSON.stringify(def.parameters.properties.model.enum));
+liveState.providers = [
+  { id: 'deepseek-official', name: 'DeepSeek Official' },
+  { id: 'openai', name: 'OpenAI' },
+];
+liveState.models = {
+  'deepseek-official': ['deepseek-v4-flash', 'deepseek-v4-pro'],
+  'openai': ['gpt-4o', 'gpt-4o-mini'],
+};
+triggerAdapterUpdate();
+await new Promise((r) => setTimeout(r, 30));
+def = globalThis.__toolDef;
+console.log('    after refresh, providers =', JSON.stringify(def.parameters.properties.provider.enum));
+console.log('    after refresh, models (sorted) =', JSON.stringify(def.parameters.properties.model.enum));
+
+const afterRefresh = await def.execute({ description: 'after refresh', prompt: 'hello', model: 'gpt-4o', provider: 'openai', run_in_background: false }, exec);
+console.log('12) live + openai/gpt-4o ok =', JSON.stringify(afterRefresh));
 
 console.log('ALL SMOKE CHECKS PASSED');

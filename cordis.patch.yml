@@ -8,16 +8,16 @@
 # the profile).
 #
 # The defaults below give you one model-driven subagent tool whose name and
-# allowed models are configured in the user's profile `cordis.patch.yml`.
-# Overriding them there looks like:
+# defaults are configured in the user's profile `cordis.patch.yml`. Overriding
+# them there looks like:
 #
 #   - id: tool-subagent-model-select
 #     config:
 #       toolName: subagent_pick
 #       defaultProvider: deepseek-official
 #       defaultModel: deepseek-v4-pro
+#       allowedProviders: [deepseek-official, openai]
 #       allowedModels: [deepseek-v4-flash, deepseek-v4-pro, deepseek-r1]
-#       allowedProviders: [deepseek-official]
 #       modelAliases:
 #         cheap: deepseek-v4-flash
 #         pro: deepseek-v4-pro
@@ -25,8 +25,10 @@
 #       backgroundMode: continuable
 #       enableRunInBackground: true
 #       maxDepth: 3
+#       live: true
+#       liveCacheTtlMs: 30000
 #
-# See ./README.md for the full schema and example wiring.
+# See ./README.md for the full schema, including the live/static modes.
 - insert:
     - id: tool-subagent-model-select
       name: dsh-tool-subagent-model-select
@@ -51,3 +53,23 @@
         # Absolute delegation-depth cap. The shipped `spawn` provider enforces
         # this through `assertSubagentMaxDepth`.
         maxDepth: 3
+        # LIVE mode (default true): the schema's `provider` and `model` enums
+        # are derived from `ctx.llm.listProviders()` and
+        # `ctx.llm.listModels(p)`, intersected with `allowedProviders` /
+        # `allowedModels` if set. The enum is cached with a TTL and refreshed
+        # immediately on the `llm/adapters-updated` event, so changes in
+        # `~/.dsh/settings.yaml` are visible to the next tool render. Execute
+        # time re-validates the chosen `(provider, model)` against the live
+        # registry, so a stale-by-TTL call returns an errored result rather
+        # than silently accepting a model that's gone.
+        #
+        # Set to false for fully closed deployments where the parent model
+        # must never pick anything outside an explicit curated set — the
+        # schema uses only the user-configured `allowedProviders` /
+        # `allowedModels` / `modelAliases` exactly as written.
+        live: true
+        # TTL (ms) for the per-provider live model cache. The cache is also
+        # invalidated immediately on `llm/adapters-updated`. 0 disables the
+        # TTL safety net and forces a fresh `listModels` lookup on every
+        # execute (slow but always exact).
+        liveCacheTtlMs: 30000
