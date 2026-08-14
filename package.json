@@ -1,7 +1,7 @@
 {
   "name": "dsh-tool-subagent-model-select",
-  "version": "0.1.0",
-  "description": "DSH plugin: a subagent tool that lets the model (and the user, via config) pick the provider/model for each delegated child.",
+  "version": "0.2.0",
+  "description": "DSH plugin: a subagent tool that lets the model (and the user, via config) pick the provider/model for each delegated child. v0.2.0 adds live mode: schema enums derive from ctx.llm at runtime and refresh on llm/adapters-updated.",
   "type": "module",
   "main": "lib/index.js",
   "files": [
