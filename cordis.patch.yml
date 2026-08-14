@@ -1,0 +1,53 @@
+# Bundle patch for the dsh-tool-subagent-model-select plugin.
+#
+# This patch contributes one entry to the profile tree. The Cordis Loader
+# resolves the bare specifier `dsh-tool-subagent-model-select` through Node's
+# normal package resolution, so the profile that includes this bundle must
+# have the package installed (typically via `dsh plugin --profile <name> add .`
+# from this directory, or `pnpm add dsh-tool-subagent-model-select` inside
+# the profile).
+#
+# The defaults below give you one model-driven subagent tool whose name and
+# allowed models are configured in the user's profile `cordis.patch.yml`.
+# Overriding them there looks like:
+#
+#   - id: tool-subagent-model-select
+#     config:
+#       toolName: subagent_pick
+#       defaultProvider: deepseek-official
+#       defaultModel: deepseek-v4-pro
+#       allowedModels: [deepseek-v4-flash, deepseek-v4-pro, deepseek-r1]
+#       allowedProviders: [deepseek-official]
+#       modelAliases:
+#         cheap: deepseek-v4-flash
+#         pro: deepseek-v4-pro
+#         reasoner: deepseek-r1
+#       backgroundMode: continuable
+#       enableRunInBackground: true
+#       maxDepth: 3
+#
+# See ./README.md for the full schema and example wiring.
+- insert:
+    - id: tool-subagent-model-select
+      name: dsh-tool-subagent-model-select
+      config:
+        # Model-facing tool name. Distinct from the shipped `subagent` tool so
+        # both can coexist. The model receives a tool under this exact name.
+        toolName: subagent_with_model
+        # Subagent provider transport (see `ctx.subagents` registry). The
+        # shipped `spawn` provider runs each child in-process on the same
+        # cordis context; `fork` would seed the child with the parent's
+        # completed turns.
+        provider: spawn
+        # Default delegation lifecycle the model picks when it omits
+        # `run_in_background`. `continuable` mirrors the shipped `subagent`
+        # tool: the call returns a durable child id and the settlement notice
+        # reaches the parent as a service-owned event. `one-shot` defaults
+        # to the foreground route and exposes a job id only when the model
+        # passes `run_in_background: true`.
+        backgroundMode: continuable
+        # Whether to even expose `run_in_background` in the schema.
+        enableRunInBackground: true
+        # Absolute delegation-depth cap. The shipped `spawn` provider enforces
+        # this through `assertSubagentMaxDepth`.
+        maxDepth: 3

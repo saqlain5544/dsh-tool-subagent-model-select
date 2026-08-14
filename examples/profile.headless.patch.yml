@@ -1,0 +1,36 @@
+# Profile patch for the `headless` profile.
+#
+# Drop this into `~/.dsh/profiles/headless/cordis.patch.yml`. The
+# headless profile runs one fresh session per `dsh headless "job"` and
+# exits, so the model's choices about per-delegation model are most
+# useful here. Below, the tool is registered with two distinct names
+# (`subagent_cheap` and `subagent_pro`) by loading the plugin twice; the
+# model can pick which to call by name.
+#
+# Both instances share the same `provider` (the in-process `spawn`) and
+# the same `backgroundMode`. One-shot mode is recommended for the
+# headless profile because the script exits after a single answer.
+
+- id: tool-subagent-model-select
+  config:
+    toolName: subagent_cheap
+    provider: spawn
+    enableRunInBackground: true
+    backgroundMode: one-shot
+    defaultProvider: deepseek-official
+    defaultModel: deepseek-v4-flash
+    allowedProviders: [deepseek-official]
+    allowedModels: [deepseek-v4-flash]
+    maxDepth: 3
+
+- id: tool-subagent-model-select
+  config:
+    toolName: subagent_pro
+    provider: spawn
+    enableRunInBackground: true
+    backgroundMode: one-shot
+    defaultProvider: deepseek-official
+    defaultModel: deepseek-v4-pro
+    allowedProviders: [deepseek-official]
+    allowedModels: [deepseek-v4-pro, deepseek-r1]
+    maxDepth: 3

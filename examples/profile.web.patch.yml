@@ -1,0 +1,27 @@
+# Profile patch for the `web` profile.
+#
+# Drop this into `~/.dsh/profiles/web/cordis.patch.yml` to install the
+# `dsh-tool-subagent-model-select` plugin alongside the shipped `subagent`
+# tool. The model keeps the original `subagent` (continuable, fixed route)
+# and gains a sibling `subagent_with_model` whose model and provider the
+# model picks per call.
+
+- id: tool-subagent-model-select
+  config:
+    toolName: subagent_with_model
+    provider: spawn
+    enableRunInBackground: true
+    backgroundMode: continuable
+    defaultProvider: deepseek-official
+    defaultModel: deepseek-v4-flash
+    allowedProviders:
+      - deepseek-official
+    allowedModels:
+      - deepseek-v4-flash
+      - deepseek-v4-pro
+      - deepseek-r1
+    modelAliases:
+      cheap: deepseek-v4-flash
+      pro: deepseek-v4-pro
+      reasoner: deepseek-r1
+    maxDepth: 3
